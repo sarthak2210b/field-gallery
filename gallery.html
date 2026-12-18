@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="en">
+<!-- Assumptions
+     • A network connection supplies Three.js and the example photographs.
+     • Immersive AR requires a compatible WebXR device and browser.
+     • Without immersive AR, the same gallery runs in 3D preview mode.
+     • Photos are centered in front of the viewer until a surface is chosen. -->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#171714">
+<title>Field Gallery · Immersive photographs</title>
+<!-- Edit these entries to use your own CORS-enabled HTTPS images.
+     Prefer 1024px or 2048px maximum dimensions and JPEG/WebP files. -->
+<script>
+const PHOTOS = [
+  { url: "https://images.unsplash.com/photo-1470770841072-f978cf4d019e?w=1024&fit=crop&auto=format&q=85", title: "Alpine stillness", caption: "A quiet lake beneath the mountains." },
+  { url: "https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?w=1024&fit=crop&auto=format&q=85", title: "Open country", caption: "A landscape in warm evening light." },
+  { url: "https://images.unsplash.com/photo-1441974231531-c6227db76b6e?w=1024&fit=crop&auto=format&q=85", title: "Forest light", caption: "Sunlight filtering through a green canopy." },
+  { url: "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?w=1024&fit=crop&auto=format&q=85", title: "Mountain air", caption: "A rugged peak rises into the clouds." },
+  { url: "https://images.unsplash.com/photo-1500534623283-312aade485b7?w=1024&fit=crop&auto=format&q=85", title: "The horizon", caption: "An expansive view across the landscape." },
+  { url: "https://images.unsplash.com/photo-1470252649378-9c29740c9fa8?w=1024&fit=crop&auto=format&q=85", title: "Morning mist", caption: "A golden sunrise over rolling fields." }
+];
+</script>
+<style>
+* { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+body { background: #171714; color: #f8f7f2; font: 16px/1.45 system-ui, -apple-system, sans-serif; }
+#stage { position: fixed; inset: 0; }
+canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+#overlay { position: fixed; inset: 0; pointer-events: none; display: flex; flex-direction: column;
+  justify-content: space-between; padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.top { justify-content: space-between; align-items: flex-start; }
+.card, button { background: rgba(27,27,24,.90); border: 1px solid #77766d; color: #fff; border-radius: 14px; }
+.card { padding: 12px 16px; max-width: min(410px, 100%); }
+.eyebrow { font-size: 11px; letter-spacing: .18em; text-transform: uppercase; color: #d2c6a8; }
+h1, h2, p { margin: 0; }
+h1 { font: 500 clamp(23px, 4vw, 34px)/1.15 Georgia, serif; }
+h2 { font: 500 23px/1.2 Georgia, serif; }
+#status, #hint { font-size: 13px; color: #e0dfd7; margin-top: 5px; }
+button { pointer-events: auto; min-height: 48px; padding: 10px 17px; font: inherit; font-weight: 600; cursor: pointer; }
+button:hover { border-color: #e5d5b0; }
+button:focus-visible { outline: 3px solid #e4c583; outline-offset: 3px; }
+button:disabled { opacity: .5; cursor: default; }
+.primary { background: #eee3c9; color: #222018; border-color: #eee3c9; }
+[hidden] { display: none !important; }
+.bottom { flex-direction: column; align-items: center; gap: 10px; }
+.controls { justify-content: center; pointer-events: auto; background: rgba(25,25,22,.88);
+  border: 1px solid #66655e; border-radius: 18px; padding: 8px; }
+#caption { text-align: center; }
+#caption p { color: #e0dfd7; margin-top: 4px; }
+#counter { min-width: 48px; text-align: center; font-size: 13px; }
+#aim { position: absolute; top: 50%; left: 50%; width: 14px; height: 14px; border: 2px solid white;
+  border-radius: 50%; transform: translate(-50%,-50%); box-shadow: 0 0 4px #111; }
+.xr .card, .xr .controls { background: rgba(27,27,24,.78); }
+@media (max-width: 480px) {
+  #overlay { padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
+  .card { padding: 9px 12px; }
+  button { padding: 9px 12px; }
+  .bar { gap: 6px; }
+}
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto; } }
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<main id="stage" aria-label="Interactive 3D photo gallery"></main>
+<div id="overlay">
+  <header class="bar top">
+    <div class="card">
+      <div class="eyebrow">Immersive exhibition</div>
+      <h1>Field Gallery</h1>
+      <p id="status" role="status" aria-live="polite">Checking AR support…</p>
+    </div>
+    <button id="enter" class="primary" disabled>Enter AR</button>
+    <button id="exit" hidden>Exit AR</button>
+  </header>
+  <div id="aim" hidden aria-hidden="true"></div>
+  <footer class="bar bottom">
+    <section id="caption" class="card" hidden aria-live="polite">
+      <h2 id="captionTitle"></h2><p id="captionText"></p>
+    </section>
+    <div class="bar controls" aria-label="Gallery controls">
+      <button id="prev" aria-label="Previous photograph">←</button>
+      <span id="counter" aria-live="polite"></span>
+      <button id="next" aria-label="Next photograph">→</button>
+      <button id="view" aria-pressed="false">View photo</button>
+      <button id="orbit" aria-pressed="false">Touch orbit</button>
+      <button id="place" hidden>Place on surface</button>
+      <button id="mute" aria-pressed="true">Sound off</button>
+    </div>
+    <div id="help" class="card"><p id="hint">Drag to orbit on desktop. Swipe to browse, pinch to resize, or tap a photo.</p></div>
+  </footer>
+</div>
+<script type="module">
+const $ = id => document.getElementById(id);
+try {
+  const THREE = await import("three");
+  const { OrbitControls } = await import("three/addons/controls/OrbitControls.js");
+
+  // Renderer and preview scene. A transparent clear color lets WebXR composite
+  // the device camera image behind the rendered objects during immersive AR.
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.05, 100);
+  camera.position.set(0, 1.6, 5.2);
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.xr.enabled = true;
+  renderer.xr.setReferenceSpaceType("local");
+  $("stage").appendChild(renderer.domElement);
+  scene.background = new THREE.Color(0x242420);
+  scene.add(new THREE.HemisphereLight(0xfff5e5, 0xb4c0d0, 2.2));
+  const light = new THREE.DirectionalLight(0xffefdb, 2);
+  light.position.set(2, 5, 4);
+  scene.add(light);
+
+  const orbit = new OrbitControls(camera, renderer.domElement);
+  orbit.target.set(0, 1.45, 0);
+  orbit.enableDamping = true;
+  orbit.enablePan = false;
+  orbit.minDistance = 2;
+  orbit.maxDistance = 12;
+  // Touch gestures are handled below. Mouse drag and wheel still orbit/zoom.
+  orbit.touches.ONE = null;
+  orbit.touches.TWO = null;
+  orbit.update();
+
+  const gallery = new THREE.Group();
+  scene.add(gallery);
+  gallery.position.set(0, 1.45, 0);
+  const previewPosition = gallery.position.clone();
+  const previewRotation = new THREE.Quaternion();
+  let index = 0, selected = -1, galleryScale = 1;
+  let session = null, hitSource = null, placing = false, hitMatrix = null;
+  let wallMode = false, touchOrbit = false;
+  let placedAt = -100, elapsed = 0, hovered = -1;
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const loader = new THREE.TextureLoader().setCrossOrigin("anonymous");
+  const raycaster = new THREE.Raycaster();
+  const panels = [];
+  const targets = [];
+
+  // Soft contact shadow generated locally. No extra image assets are required.
+  const shadowCanvas = document.createElement("canvas");
+  shadowCanvas.width = shadowCanvas.height = 128;
+  const ctx = shadowCanvas.getContext("2d");
+  const gradient = ctx.createRadialGradient(64, 64, 20, 64, 64, 64);
+  gradient.addColorStop(0, "rgba(0,0,0,.42)");
+  gradient.addColorStop(.65, "rgba(0,0,0,.18)");
+  gradient.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 128, 128);
+  const shadowTexture = new THREE.CanvasTexture(shadowCanvas);
+  const frameMaterial = new THREE.MeshStandardMaterial({ color: 0xe7ddc8, roughness: .68 });
+  const boxGeometry = new THREE.BoxGeometry(.86, 1.04, .045);
+  const matGeometry = new THREE.PlaneGeometry(.805, .985);
+  const photoGeometry = new THREE.PlaneGeometry(1, 1);
+  const shadowGeometry = new THREE.PlaneGeometry(1.2, 1.38);
+
+  // Each panel owns its materials so hover, loading and fading are independent.
+  PHOTOS.forEach((photo, i) => {
+    const group = new THREE.Group();
+    group.userData.index = i;
+    const frame = new THREE.Mesh(boxGeometry, frameMaterial.clone());
+    const mat = new THREE.Mesh(matGeometry, new THREE.MeshStandardMaterial({ color: 0xf8f4e9 }));
+    mat.position.z = .0235;
+    const image = new THREE.Mesh(photoGeometry, new THREE.MeshBasicMaterial({ color: 0x77736b }));
+    image.scale.set(.75, .9, 1);
+    image.position.z = .025;
+    const shadow = new THREE.Mesh(shadowGeometry, new THREE.MeshBasicMaterial({
+      map: shadowTexture, transparent: true, depthWrite: false, opacity: .7
+    }));
+    shadow.position.set(.025, -.035, -.026);
+    group.add(shadow, frame, mat, image);
+    gallery.add(group);
+    targets.push(frame, mat, image);
+    panels.push({ group, frame, image, loaded: false, visibleScale: 0 });
+  });
+
+  // Load the current photo and its neighbors first. Other textures are loaded
+  // as the user approaches them. Preserve each source image's aspect ratio.
+  function loadNearby() {
+    panels.forEach((panel, i) => {
+      if (panel.loaded || Math.abs(i - index) > 3) return;
+      panel.loaded = true;
+      loader.load(PHOTOS[i].url, texture => {
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+        const aspect = texture.image.width / texture.image.height;
+        const w = Math.min(.75, .91 * aspect);
+        const h = w / aspect;
+        panel.image.scale.set(w, h, 1);
+        panel.image.material.map = texture;
+        panel.image.material.color.set(0xffffff);
+        panel.image.material.needsUpdate = true;
+      }, undefined, () => {
+        panel.image.material.color.set(0x8d7461);
+        console.warn("Could not load photograph:", PHOTOS[i].url);
+      });
+    });
+  }
+  function updateUI() {
+    $("counter").textContent = (index + 1) + " / " + PHOTOS.length;
+    $("prev").disabled = placing || index === 0;
+    $("next").disabled = placing || index === PHOTOS.length - 1;
+    $("view").disabled = placing;
+    $("caption").hidden = selected < 0;
+    $("view").textContent = selected >= 0 ? "Close photo" : "View photo";
+    $("view").setAttribute("aria-pressed", String(selected >= 0));
+    if (selected >= 0) {
+      $("captionTitle").textContent = PHOTOS[selected].title;
+      $("captionText").textContent = PHOTOS[selected].caption;
+    }
+    loadNearby();
+  }
+  function step(delta) {
+    if (placing) return;
+    index = Math.max(0, Math.min(PHOTOS.length - 1, index + delta));
+    selected = -1;
+    updateUI();
+  }
+  function selectPhoto(i) {
+    if (i < 0) return;
+    if (selected === i) selected = -1;
+    else { index = i; selected = i; }
+    updateUI();
+  }
+  $("prev").onclick = () => step(-1);
+  $("next").onclick = () => step(1);
+  $("view").onclick = () => selectPhoto(index);
+  $("orbit").onclick = () => {
+    touchOrbit = !touchOrbit;
+    orbit.touches.ONE = touchOrbit ? THREE.TOUCH.ROTATE : null;
+    $("orbit").setAttribute("aria-pressed", String(touchOrbit));
+    $("orbit").textContent = touchOrbit ? "Orbit on" : "Touch orbit";
+    $("hint").textContent = touchOrbit
+      ? "Drag to orbit. Pinch to resize, or tap a photo."
+      : "Drag to orbit on desktop. Swipe to browse, pinch to resize, or tap a photo.";
+  };
+  document.addEventListener("keydown", e => {
+    if (e.key === "ArrowLeft") step(-1);
+    if (e.key === "ArrowRight") step(1);
+    if (e.key === "Escape" && selected >= 0) { selected = -1; updateUI(); }
+  });
+  updateUI();
+
+  function intersect(ray) {
+    gallery.updateMatrixWorld(true);
+    const hit = ray.intersectObjects(targets, false).find(h => {
+      const p = panels[h.object.parent.userData.index];
+      return p && p.group.visible;
+    });
+    return hit ? hit.object.parent.userData.index : -1;
+  }
+  function pointerRay(e) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    raycaster.setFromCamera(new THREE.Vector2(
+      (e.clientX - rect.left) / rect.width * 2 - 1,
+      -(e.clientY - rect.top) / rect.height * 2 + 1
+    ), camera);
+  }
+  let down = null;
+  renderer.domElement.addEventListener("pointerdown", e => {
+    if (!session) down = { x: e.clientX, y: e.clientY };
+  });
+  renderer.domElement.addEventListener("pointerup", e => {
+    if (!session && down && Math.hypot(e.clientX-down.x, e.clientY-down.y) < 12) {
+      pointerRay(e); selectPhoto(intersect(raycaster));
+    }
+    down = null;
+  });
+  renderer.domElement.addEventListener("pointermove", e => {
+    if (!session && e.pointerType === "mouse") {
+      pointerRay(e);
+      hovered = intersect(raycaster);
+      renderer.domElement.style.cursor = hovered >= 0 ? "pointer" : "grab";
+    }
+  });
+  renderer.domElement.addEventListener("pointerleave", () => { hovered = -1; });
+
+  // Touch swipes browse. A two-finger pinch resizes the entire gallery.
+  let touchStart = null, pinchStart = null, suppressSelectUntil = 0;
+  const distance = t => Math.hypot(t[0].clientX-t[1].clientX, t[0].clientY-t[1].clientY);
+  document.addEventListener("touchstart", e => {
+    if (e.target.closest("button")) return;
+    if (e.touches.length === 1) touchStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    if (e.touches.length === 2) {
+      pinchStart = { distance: distance(e.touches), scale: galleryScale };
+      touchStart = null;
+    }
+  }, { passive: true });
+  document.addEventListener("touchmove", e => {
+    if (pinchStart && e.touches.length === 2 && pinchStart.distance > 0) {
+      galleryScale = THREE.MathUtils.clamp(pinchStart.scale * distance(e.touches) / pinchStart.distance, .55, 1.6);
+      suppressSelectUntil = performance.now() + 500;
+    }
+  }, { passive: true });
+  document.addEventListener("touchend", e => {
+    if (pinchStart) {
+      pinchStart = null; touchStart = null;
+      suppressSelectUntil = performance.now() + 500;
+      return;
+    }
+    if ((!touchOrbit || session) && touchStart && e.changedTouches.length) {
+      const dx = e.changedTouches[0].clientX - touchStart.x;
+      const dy = e.changedTouches[0].clientY - touchStart.y;
+      if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        step(dx < 0 ? 1 : -1);
+        suppressSelectUntil = performance.now() + 500;
+      }
+    }
+    touchStart = null;
+  }, { passive: true });
+  document.addEventListener("touchcancel", () => { touchStart = pinchStart = null; });
+
+  // A hit-test pose uses its local +Y axis as the surface normal.
+  const reticle = new THREE.Group();
+  const ring = new THREE.Mesh(new THREE.RingGeometry(.075, .095, 48),
+    new THREE.MeshBasicMaterial({ color: 0xf4d692, side: THREE.DoubleSide }));
+  ring.rotation.x = -Math.PI / 2;
+  reticle.add(ring);
+  reticle.matrixAutoUpdate = false;
+  reticle.visible = false;
+  scene.add(reticle);
+  const up = new THREE.Vector3(0, 1, 0);
+  const forward = new THREE.Vector3(0, 0, -1);
+  const tempV = new THREE.Vector3(), tempQ = new THREE.Quaternion();
+  const tempM = new THREE.Matrix4();
+
+  function setPlacementMode(value) {
+    placing = value;
+    updateUI();
+    hitMatrix = null;
+    reticle.visible = false;
+    $("aim").hidden = !value;
+    $("place").textContent = value ? "Cancel placement" : "Place on surface";
+    if (session) $("status").textContent = value
+      ? "Aim at a floor or wall, then tap the reticle."
+      : "AR active · Tap a photograph to view it.";
+  }
+  function placeOnSurface() {
+    if (!hitMatrix) return;
+    const point = new THREE.Vector3().setFromMatrixPosition(hitMatrix);
+    const normal = new THREE.Vector3(0, 1, 0).transformDirection(hitMatrix);
+    const xrCamera = renderer.xr.getCamera();
+    const eye = new THREE.Vector3().setFromMatrixPosition(xrCamera.matrixWorld);
+    wallMode = Math.abs(normal.y) <= .75;
+    if (!wallMode) {
+      gallery.position.copy(point).addScaledVector(up, 1.45);
+      gallery.rotation.set(0, Math.atan2(eye.x-point.x, eye.z-point.z), 0);
+    } else {
+      gallery.position.copy(point).addScaledVector(normal, .06);
+      gallery.rotation.set(0, Math.atan2(normal.x, normal.z), 0);
+    }
+    selected = -1; updateUI();
+    placedAt = elapsed;
+    setPlacementMode(false);
+  }
+
+  // Default placement is in front of the viewer. Hit testing can reposition it.
+  function placeInFront(pose) {
+    wallMode = false;
+    const p = pose.transform.position, q = pose.transform.orientation;
+    tempQ.set(q.x, q.y, q.z, q.w);
+    tempV.copy(forward).applyQuaternion(tempQ);
+    tempV.y = 0;
+    if (tempV.lengthSq() < .01) tempV.set(0, 0, -1);
+    tempV.normalize();
+    gallery.position.set(p.x, p.y - .1, p.z).addScaledVector(tempV, 2.2);
+    gallery.rotation.set(0, Math.atan2(-tempV.x, -tempV.z), 0);
+    placedAt = elapsed;
+  }
+  let needsInitialPlacement = false;
+  function onXRSelect(e) {
+    if (performance.now() < suppressSelectUntil) return;
+    if (placing) { placeOnSurface(); return; }
+    const ref = renderer.xr.getReferenceSpace();
+    const pose = e.frame.getPose(e.inputSource.targetRaySpace, ref);
+    if (!pose) return;
+    const m = new THREE.Matrix4().fromArray(pose.transform.matrix);
+    const ray = new THREE.Raycaster(
+      new THREE.Vector3().setFromMatrixPosition(m),
+      new THREE.Vector3(0,0,-1).transformDirection(m)
+    );
+    selectPhoto(intersect(ray));
+  }
+  // Prevent an overlay button press from also generating an XR select event.
+  $("overlay").addEventListener("beforexrselect", e => {
+    if (e.target.closest("button, .controls, .card")) e.preventDefault();
+  });
+  $("place").onclick = () => setPlacementMode(!placing);
+
+  function endSession() {
+    if (hitSource) { hitSource.cancel(); hitSource = null; }
+    session = null;
+    needsInitialPlacement = false;
+    setPlacementMode(false);
+    wallMode = false;
+    gallery.position.copy(previewPosition);
+    gallery.quaternion.copy(previewRotation);
+    gallery.scale.setScalar(galleryScale);
+    scene.background = new THREE.Color(0x242420);
+    orbit.enabled = true;
+    selected = -1; hovered = -1; updateUI();
+    $("overlay").classList.remove("xr");
+    $("enter").hidden = false;
+    $("exit").hidden = $("place").hidden = true;
+    $("orbit").hidden = false;
+    $("status").textContent = "3D preview · AR available on this device.";
+    $("hint").textContent = "Drag to orbit on desktop. Swipe to browse, pinch to resize, or tap a photo.";
+  }
+  $("exit").onclick = () => { if (session) session.end().catch(console.warn); };
+  $("enter").onclick = async () => {
+    if (session) return;
+    $("enter").disabled = true;
+    try {
+      const s = await navigator.xr.requestSession("immersive-ar", {
+        requiredFeatures: ["dom-overlay"],
+        optionalFeatures: ["hit-test"],
+        domOverlay: { root: $("overlay") }
+      });
+      session = s;
+      s.addEventListener("end", endSession, { once: true });
+      s.addEventListener("select", onXRSelect);
+      scene.background = null;
+      orbit.enabled = false;
+      needsInitialPlacement = true;
+      await renderer.xr.setSession(s);
+      $("overlay").classList.add("xr");
+      $("enter").hidden = true;
+      $("orbit").hidden = true;
+      $("exit").hidden = false;
+      $("status").textContent = "AR active · Tap a photograph to view it.";
+      $("hint").textContent = "Move slowly to explore. Swipe to browse or pinch to resize.";
+      // Optional feature may be absent even when the AR session succeeds.
+      if (typeof s.requestHitTestSource === "function") {
+        try {
+          const viewer = await s.requestReferenceSpace("viewer");
+          const source = await s.requestHitTestSource({ space: viewer });
+          if (session !== s) source.cancel();
+          else { hitSource = source; $("place").hidden = false; }
+        } catch (error) { console.info("Hit testing unavailable:", error); }
+      }
+    } catch (error) {
+      if (session) {
+        try { await session.end(); } catch (_) { endSession(); }
+      }
+      $("status").textContent = "AR could not start. The 3D preview remains available.";
+      console.warn(error);
+    } finally { $("enter").disabled = false; }
+  };
+
+  async function detectAR() {
+    let supported = false;
+    try { supported = !!navigator.xr && await navigator.xr.isSessionSupported("immersive-ar"); }
+    catch (_) {}
+    $("enter").disabled = !supported;
+    $("status").textContent = supported ? "3D preview · Enter AR to explore in your space."
+      : "3D preview · Immersive AR is unavailable in this browser.";
+  }
+  detectAR();
+
+  // Optional quiet, looping spatial ambience. The buffer is synthesized locally
+  // and playback starts only after the user enables sound.
+  let audioContext, audioSource, gain, panner, soundOn = false;
+  $("mute").onclick = async () => {
+    try {
+      if (!audioContext) {
+        audioContext = new AudioContext();
+        const rate = audioContext.sampleRate, length = rate * 4;
+        const buffer = audioContext.createBuffer(1, length, rate);
+        const data = buffer.getChannelData(0);
+        for (let n = 0; n < length; n++) {
+          const t = n / rate;
+          data[n] = .12 * Math.sin(2*Math.PI*110*t) +
+            .06 * Math.sin(2*Math.PI*165*t) * (.8 + .2*Math.cos(2*Math.PI*.5*t));
+        }
+        audioSource = audioContext.createBufferSource();
+        audioSource.buffer = buffer; audioSource.loop = true;
+        gain = audioContext.createGain(); gain.gain.value = 0;
+        panner = audioContext.createPanner();
+        panner.panningModel = "HRTF"; panner.refDistance = 2;
+        audioSource.connect(gain).connect(panner).connect(audioContext.destination);
+        audioSource.start();
+      }
+      await audioContext.resume();
+      soundOn = !soundOn;
+      gain.gain.setTargetAtTime(soundOn ? .24 : 0, audioContext.currentTime, .12);
+      $("mute").textContent = soundOn ? "Sound on" : "Sound off";
+      $("mute").setAttribute("aria-pressed", String(!soundOn));
+      $("mute").setAttribute("aria-label", soundOn ? "Mute sound" : "Enable sound");
+    } catch (error) {
+      $("status").textContent = "Audio is unavailable in this browser.";
+      console.warn(error);
+    }
+  };
+
+  // Frame loop. Panels follow an arc centered on the currently browsed photo.
+  const clock = new THREE.Clock();
+  const frameTarget = new THREE.Vector3();
+  const rotationTarget = new THREE.Quaternion();
+  const euler = new THREE.Euler();
+  const scaleTarget = new THREE.Vector3();
+  const audioPosition = new THREE.Vector3();
+  const audioDirection = new THREE.Vector3();
+  const audioUp = new THREE.Vector3();
+  renderer.setAnimationLoop((time, frame) => {
+    const dt = Math.min(clock.getDelta(), .05);
+    elapsed += dt;
+    const ease = reducedMotion ? 1 : 1 - Math.exp(-dt * 7);
+    if (frame && session) {
+      const ref = renderer.xr.getReferenceSpace();
+      if (ref && needsInitialPlacement) {
+        const pose = frame.getViewerPose(ref);
+        if (pose) { placeInFront(pose); needsInitialPlacement = false; }
+      }
+      if (ref && hitSource && placing) {
+        const hits = frame.getHitTestResults(hitSource);
+        const pose = hits.length ? hits[0].getPose(ref) : null;
+        hitMatrix = pose ? new THREE.Matrix4().fromArray(pose.transform.matrix) : null;
+        reticle.visible = !!hitMatrix;
+        if (hitMatrix) { reticle.matrix.copy(hitMatrix); reticle.matrixWorldNeedsUpdate = true; }
+      }
+      // Center gaze highlight when no input ray is active.
+      if (!placing && ref) {
+        const pose = frame.getViewerPose(ref);
+        if (pose) {
+          tempM.fromArray(pose.transform.matrix);
+          raycaster.set(tempV.setFromMatrixPosition(tempM), new THREE.Vector3(0,0,-1).transformDirection(tempM));
+          hovered = intersect(raycaster);
+        }
+      } else hovered = -1;
+    } else orbit.update();
+
+    gallery.scale.lerp(scaleTarget.setScalar(galleryScale), ease);
+    const appear = reducedMotion ? 1 : Math.min(1, Math.max(0, (elapsed - placedAt) / .65));
+    panels.forEach((panel, i) => {
+      const a = (i - index) * .37;
+      const inView = Math.abs(a) < 1.25;
+      const zoom = selected === i;
+      const floatY = reducedMotion ? 0 : .012*Math.sin(elapsed*1.1+i);
+      if (wallMode) frameTarget.set((i-index)*.95, floatY, 0);
+      else frameTarget.set(2.2*Math.sin(a), floatY, 2.2*(Math.cos(a)-1));
+      if (zoom) { frameTarget.x = 0; frameTarget.y = 0; frameTarget.z = .72; }
+      rotationTarget.setFromEuler(euler.set(0, zoom || wallMode ? 0 : -a, 0));
+      panel.group.position.lerp(frameTarget, ease);
+      panel.group.quaternion.slerp(rotationTarget, ease);
+      const targetScale = inView || zoom ? (zoom ? 1.55 : 1) : .001;
+      panel.visibleScale += (targetScale - panel.visibleScale) * ease;
+      panel.group.scale.setScalar(Math.max(.001, panel.visibleScale * (.75 + .25*appear)));
+      panel.group.visible = panel.visibleScale > .025 && !placing;
+      panel.frame.material.emissive.setHex(hovered === i ? 0x51412a : 0x000000);
+      // Fade materials together during the initial placement animation.
+      panel.group.children.forEach(mesh => {
+        const m = mesh.material;
+        const base = mesh.geometry === shadowGeometry ? .7 : 1;
+        const transparent = appear < 1 || mesh.geometry === shadowGeometry;
+        if (m.transparent !== transparent) {
+          m.transparent = transparent;
+          m.needsUpdate = true;
+        }
+        m.opacity = base * appear;
+      });
+    });
+    if (audioContext && soundOn) {
+      const view = session ? renderer.xr.getCamera() : camera;
+      view.getWorldPosition(audioPosition);
+      view.getWorldDirection(audioDirection);
+      audioUp.set(0,1,0).applyQuaternion(view.getWorldQuaternion(tempQ));
+      const l = audioContext.listener, t = audioContext.currentTime;
+      if (l.positionX) {
+        l.positionX.setTargetAtTime(audioPosition.x,t,.05); l.positionY.setTargetAtTime(audioPosition.y,t,.05); l.positionZ.setTargetAtTime(audioPosition.z,t,.05);
+        l.forwardX.setTargetAtTime(audioDirection.x,t,.05); l.forwardY.setTargetAtTime(audioDirection.y,t,.05); l.forwardZ.setTargetAtTime(audioDirection.z,t,.05);
+        l.upX.setTargetAtTime(audioUp.x,t,.05); l.upY.setTargetAtTime(audioUp.y,t,.05); l.upZ.setTargetAtTime(audioUp.z,t,.05);
+        panner.positionX.setTargetAtTime(gallery.position.x,t,.05);
+        panner.positionY.setTargetAtTime(gallery.position.y,t,.05);
+        panner.positionZ.setTargetAtTime(gallery.position.z,t,.05);
+      }
+    }
+    renderer.render(scene, camera);
+  });
+  addEventListener("resize", () => {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+} catch (error) {
+  $("status").textContent = "Unable to start the 3D gallery. Check WebGL and your internet connection.";
+  console.error(error);
+}
+</script>
+</body>
+</html>
